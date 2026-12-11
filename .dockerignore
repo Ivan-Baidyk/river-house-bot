@@ -1,0 +1,13 @@
+.git
+.gitignore
+.env
+.env.example
+certs
+node_modules
+npm-debug.log
+docs
+*.md
+install.sh
+Caddyfile
+docker-compose.yml
+test
