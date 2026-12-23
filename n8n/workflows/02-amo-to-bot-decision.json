@@ -1,0 +1,58 @@
+{
+  "name": "River House — amoCRM -> MAX bot (manual review decision)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "riverhouse-amo-decision",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "a5e477dc-51e6-421b-bca7-6fa01d37af25",
+      "name": "Webhook: amoCRM lead status",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "5f68eac4-5ab9-4630-968b-8581007c23fa"
+    },
+    {
+      "parameters": {
+        "jsCode": "// River House: решение сотрудника в amoCRM (смена этапа сделки) -> MAX-бот.\n// amoCRM вызывает этот вебхук при изменении сделки.\n// Бот получает POST /internal/amo/decision и отправляет агенту итоговый ответ.\n\nconst ENV = (typeof $env !== 'undefined' && $env) ? $env : {};\nconst CFG = {\n  amoBaseUrl: (ENV.AMO_BASE_URL || 'https://riverhouse.amocrm.ru').replace(/\\/$/, ''),\n  amoToken: ENV.AMO_TOKEN || 'REPLACE_AMO_TOKEN',\n  stageApprovedId: Number(ENV.AMO_STAGE_APPROVED_ID || 0),\n  stageRejectedId: Number(ENV.AMO_STAGE_REJECTED_ID || 0),\n  botBaseUrl: (ENV.BOT_BASE_URL || 'https://max-bot.river-house.ru').replace(/\\/$/, ''),\n  botToken: ENV.BOT_INTERNAL_TOKEN || 'REPLACE_BOT_INTERNAL_TOKEN',\n  requestIdField: Number(ENV.AMO_DEAL_FIELD_REQUEST_ID || 0),\n};\n\nconst http = this.helpers.httpRequest.bind(this.helpers);\n\nasync function amo(method, path) {\n  return await http({\n    method,\n    url: CFG.amoBaseUrl + '/api/v4' + path,\n    headers: { Authorization: 'Bearer ' + CFG.amoToken, 'Content-Type': 'application/json' },\n    json: true,\n    timeout: 30000,\n  });\n}\n\nlet payload = $json.body || $json;\nif (typeof payload === 'string') {\n  try { payload = JSON.parse(payload); } catch (e) { payload = {}; }\n}\npayload = payload || {};\n\nconst leads = [];\nfor (const key of ['status', 'update', 'add']) {\n  const arr = payload.leads && payload.leads[key];\n  if (Array.isArray(arr)) leads.push(...arr);\n}\nif (!leads.length) return [{ json: { skipped: true, reason: 'no leads in webhook payload' } }];\n\nconst results = [];\nfor (const item of leads) {\n  const leadId = item.id || item.lead_id;\n  if (!leadId) continue;\n\n  let decision = null;\n  const eventStatus = Number(item.status_id || item.new_status_id || 0);\n  if (CFG.stageApprovedId && eventStatus === CFG.stageApprovedId) decision = 'approved';\n  if (CFG.stageRejectedId && eventStatus === CFG.stageRejectedId) decision = 'rejected';\n\n  let lead;\n  try {\n    lead = await amo('GET', `/leads/${leadId}?with=contacts`);\n  } catch (e) {\n    results.push({ lead_id: leadId, error: 'lead fetch: ' + String(e.message || e) });\n    continue;\n  }\n\n  if (!decision) {\n    if (CFG.stageApprovedId && Number(lead.status_id) === CFG.stageApprovedId) decision = 'approved';\n    else if (CFG.stageRejectedId && Number(lead.status_id) === CFG.stageRejectedId) decision = 'rejected';\n  }\n  if (!decision) {\n    results.push({ lead_id: leadId, skipped: 'status is not approved/rejected' });\n    continue;\n  }\n\n  let requestId = null;\n  if (CFG.requestIdField) {\n    const f = (lead.custom_fields_values || []).find((x) => Number(x.field_id) === CFG.requestIdField);\n    requestId = f && f.values && f.values[0] ? f.values[0].value : null;\n  }\n  if (!requestId) {\n    const m = String(lead.name || '').match(/req:([0-9a-fA-F-]{36})/);\n    if (m) requestId = m[1];\n  }\n  if (!requestId) {\n    results.push({ lead_id: leadId, skipped: 'request_id not found in deal' });\n    continue;\n  }\n\n  try {\n    const r = await http({\n      method: 'POST',\n      url: CFG.botBaseUrl + '/internal/amo/decision',\n      headers: { 'Content-Type': 'application/json', 'X-Internal-Token': CFG.botToken },\n      json: true,\n      timeout: 30000,\n      body: {\n        request_id: requestId,\n        decision,\n        comment: `Решение по сделке amoCRM #${leadId}`,\n      },\n    });\n    results.push({ lead_id: leadId, request_id: requestId, decision, bot: r });\n  } catch (e) {\n    results.push({ lead_id: leadId, request_id: requestId, error: 'bot call: ' + String(e.message || e) });\n  }\n}\n\nreturn [{ json: { processed: results.length, results } }];\n"
+      },
+      "id": "8cd23056-ae13-4da3-ad2e-d6cbdfe25052",
+      "name": "amoCRM decision -> bot",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        280,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook: amoCRM lead status": {
+      "main": [
+        [
+          {
+            "node": "amoCRM decision -> bot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Moscow"
+  },
+  "versionId": "1a00f0b7-ed6b-4df1-b0fe-0741e45afef8",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}

@@ -76,7 +76,13 @@ export async function submitFixation({ userId, agent, draft }) {
     event_id: `fixation.requested:${rid}`,
     event_type: 'fixation.requested',
     occurred_at: new Date().toISOString(),
-    agent: { max_user_id: userId, fio: agent.fio, phone: agent.phone_e164 },
+    agent: {
+      max_user_id: userId,
+      fio: agent.fio,
+      phone: agent.phone_e164,
+      agency: agent.is_private ? null : (agent.agency_name || null),
+      is_private: Boolean(agent.is_private),
+    },
     data: { request_id: rid, client_name: draft.clientName, client_phone: draft.clientPhone },
   });
 
@@ -114,7 +120,13 @@ export async function submitFixation({ userId, agent, draft }) {
     event_id: `fixation.decided:${rid}`,
     event_type: 'fixation.decided',
     occurred_at: new Date().toISOString(),
-    agent: { max_user_id: userId, fio: agent.fio, phone: agent.phone_e164 },
+    agent: {
+      max_user_id: userId,
+      fio: agent.fio,
+      phone: agent.phone_e164,
+      agency: agent.is_private ? null : (agent.agency_name || null),
+      is_private: Boolean(agent.is_private),
+    },
     data: {
       request_id: rid,
       decision: result.code,

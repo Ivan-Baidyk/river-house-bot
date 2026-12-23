@@ -5,6 +5,8 @@ import { cfg, logError, logInfo, logWarn } from './config.js';
 import { pool, q, one, waitForDb } from './db.js';
 import { handleUpdate } from './fsm.js';
 import { seedContent, publishContent } from './seed.js';
+import { sendLong } from './max.js';
+import { addDays, formatDateRu, normalizePhone, todayMoscow } from './validate.js';
 
 const SCHEMA_PATH = new URL('../sql/001_schema.sql', import.meta.url);
 
@@ -116,6 +118,99 @@ async function handleInternal(req, res, path) {
     const { sendLong } = await import('./max.js');
     await sendLong({ chatId: body.chat_id, userId: body.max_user_id, text: body.text });
     json(res, 200, { queued: true });
+    return;
+  }
+
+  // Поиск агента по телефону (для напоминаний n8n о фиксации)
+  if (path === '/internal/agent-lookup' && req.method === 'GET') {
+    const u = new URL(req.url, 'http://local');
+    const phone = normalizePhone(u.searchParams.get('phone') || '');
+    if (!phone) {
+      json(res, 400, { error: 'phone required' });
+      return;
+    }
+    const agent = await one(
+      `select max_user_id, fio, phone_e164, agency_name, is_private
+         from bot.agents where phone_e164 = $1`,
+      [phone],
+    );
+    if (!agent) {
+      json(res, 404, { error: 'agent not found' });
+      return;
+    }
+    json(res, 200, agent);
+    return;
+  }
+
+  // Решение сотрудника по ручной проверке из amoCRM (n8n -> bot)
+  if (path === '/internal/amo/decision' && req.method === 'POST') {
+    const body = await parseJson(req);
+    const rid = String(body.request_id || '');
+    const decision = String(body.decision || '');
+    if (!rid || !['approved', 'rejected'].includes(decision)) {
+      json(res, 400, { error: 'request_id and decision=approved|rejected required' });
+      return;
+    }
+    const request = await one(
+      `select r.id, r.status, r.decision_code, r.decision_payload, r.payload,
+              a.max_user_id, a.id as agent_id
+         from bot.fixation_requests r
+         join bot.agents a on a.id = r.agent_id
+        where r.id::text = $1
+        limit 1`,
+      [rid],
+    );
+    if (!request) {
+      json(res, 404, { error: 'request not found' });
+      return;
+    }
+    if (request.status === 'approved' || request.status === 'rejected') {
+      json(res, 200, { ok: true, already: true, status: request.status });
+      return;
+    }
+
+    const comment = String(body.comment || '').trim();
+    let text;
+    if (decision === 'approved') {
+      const today = todayMoscow();
+      const expiresOn = addDays(today, cfg.fixationDays);
+      const draft = request.payload || {};
+      if (!draft.clientPhone) {
+        json(res, 400, { error: 'clientPhone missing in request payload' });
+        return;
+      }
+      await q(
+        `insert into bot.clients (phone_e164, name) values ($1, $2)
+         on conflict (phone_e164) do update
+           set name = coalesce(excluded.name, bot.clients.name), updated_at = now()`,
+        [draft.clientPhone, draft.clientName || null],
+      );
+      const client = await one('select id from bot.clients where phone_e164 = $1', [draft.clientPhone]);
+      await q(
+        `insert into bot.fixations (client_id, agent_id, request_id, starts_on, expires_on, status)
+         values ($1, $2, $3::uuid, $4, $5, 'active')
+         on conflict (client_id) where status = 'active' do nothing`,
+        [client.id, request.agent_id, rid, today, expiresOn],
+      );
+      text = `Заявка одобрена. Клиент зафиксирован за вами до ${formatDateRu(expiresOn)}.`;
+    } else {
+      text = comment
+        ? `Заявка отклонена. Причина: ${comment}`
+        : 'Заявка отклонена. Свяжитесь с менеджером по работе с партнёрами.';
+    }
+
+    await q(
+      `update bot.fixation_requests
+          set status = $2, decision_payload = $3::jsonb, updated_at = now(), processed_at = now()
+        where id = $1::uuid`,
+      [rid, decision, JSON.stringify({ text, code: decision, comment })],
+    );
+    try {
+      await sendLong({ userId: request.max_user_id, text });
+    } catch (err) {
+      logError('amo decision notify failed', { error: String(err), rid });
+    }
+    json(res, 200, { ok: true, status: decision });
     return;
   }
 

@@ -1,0 +1,63 @@
+{
+  "name": "River House — amoCRM -> MAX bot (fixation reminders)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 9,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      },
+      "id": "64735936-fe4e-4fb4-922a-e6605ef33a35",
+      "name": "Schedule: daily 09:00 MSK",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// River House: ежедневные напоминания по фиксациям.\n// 1) за 10 дней до окончания фиксации — сообщение агенту через MAX-бот;\n// 2) в день окончания — примечание в карточке и задача менеджеру (МПП/РОП) в amoCRM.\n// Поля контакта: Фиксация (начало) 1087063, Фиксация (конец) 1087057,\n// Закреплен (связь) 1087061 (ссылка на карточку агента).\n\nconst ENV = (typeof $env !== 'undefined' && $env) ? $env : {};\nconst CFG = {\n  amoBaseUrl: (ENV.AMO_BASE_URL || 'https://riverhouse.amocrm.ru').replace(/\\/$/, ''),\n  amoToken: ENV.AMO_TOKEN || 'REPLACE_AMO_TOKEN',\n  mppUserId: Number(ENV.AMO_MPP_USER_ID || 0),\n  botBaseUrl: (ENV.BOT_BASE_URL || 'https://max-bot.river-house.ru').replace(/\\/$/, ''),\n  botToken: ENV.BOT_INTERNAL_TOKEN || 'REPLACE_BOT_INTERNAL_TOKEN',\n  fields: {\n    fixStart: 1087063,\n    fixEnd: 1087057,\n    agentLink: 1087061,\n  },\n};\n\nconst http = this.helpers.httpRequest.bind(this.helpers);\n\nfunction normPhone(raw) {\n  let d = String(raw || '').replace(/[^\\d+]/g, '').replace(/(?!^)\\+/g, '');\n  if (d.startsWith('+')) d = d.slice(1);\n  if (d.length === 11 && (d.startsWith('8') || d.startsWith('7'))) return '+7' + d.slice(1);\n  if (d.length === 10 && d.startsWith('9')) return '+7' + d;\n  return d ? '+' + d : '';\n}\n\nfunction fieldValue(obj, id) {\n  const f = (obj.custom_fields_values || []).find((x) => Number(x.field_id) === Number(id));\n  return f && f.values && f.values.length ? f.values[0].value : undefined;\n}\n\nfunction toYmd(v) {\n  if (v === null || v === undefined || v === '') return null;\n  let ms;\n  if (typeof v === 'number') {\n    ms = v * 1000;\n  } else {\n    const s = String(v).trim();\n    if (/^\\d+$/.test(s)) ms = Number(s) * (s.length > 10 ? 1 : 1000);\n    else {\n      const t = Date.parse(s);\n      if (!Number.isFinite(t)) return null;\n      ms = t;\n    }\n  }\n  return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Moscow' }).format(new Date(ms));\n}\n\nfunction addDays(ymd, n) {\n  const d = new Date(ymd + 'T00:00:00Z');\n  d.setUTCDate(d.getUTCDate() + n);\n  return d.toISOString().slice(0, 10);\n}\n\nfunction phonesOf(c) {\n  const out = [];\n  for (const f of c.custom_fields_values || []) {\n    if (f.field_code === 'PHONE' || /телефон/i.test(f.field_name || '') || f.field_type === 'phone') {\n      for (const v of f.values || []) if (v.value) out.push(normPhone(v.value));\n    }\n  }\n  return out;\n}\n\nfunction agentIdFromLink(value) {\n  if (!value) return null;\n  const s = String(value);\n  let m = s.match(/\\/contacts\\/detail\\/(\\d+)/);\n  if (m) return m[1];\n  m = s.match(/\\/contacts\\/(\\d+)(?:\\/)?$/);\n  if (m) return m[1];\n  if (/^\\d+$/.test(s)) return s;\n  return null;\n}\n\nasync function amo(method, path, body) {\n  const opts = {\n    method,\n    url: CFG.amoBaseUrl + '/api/v4' + path,\n    headers: { Authorization: 'Bearer ' + CFG.amoToken, 'Content-Type': 'application/json' },\n    json: true,\n    timeout: 30000,\n  };\n  if (body !== undefined) opts.body = body;\n  return await http(opts);\n}\n\nasync function botLookup(phone) {\n  try {\n    return await http({\n      method: 'GET',\n      url: CFG.botBaseUrl + '/internal/agent-lookup?phone=' + encodeURIComponent(phone),\n      headers: { 'X-Internal-Token': CFG.botToken },\n      json: true,\n      timeout: 20000,\n    });\n  } catch (e) {\n    return null;\n  }\n}\n\nasync function botNotify(maxUserId, text) {\n  if (!maxUserId) return false;\n  try {\n    await http({\n      method: 'POST',\n      url: CFG.botBaseUrl + '/internal/notify',\n      headers: { 'Content-Type': 'application/json', 'X-Internal-Token': CFG.botToken },\n      json: true,\n      timeout: 20000,\n      body: { max_user_id: maxUserId, text },\n    });\n    return true;\n  } catch (e) {\n    return false;\n  }\n}\n\nasync function addNote(contactId, text) {\n  await amo('POST', '/notes', [{\n    entity_id: Number(contactId),\n    entity_type: 'contacts',\n    note_type: 'common',\n    params: { text: String(text).slice(0, 6000) },\n  }]);\n}\n\nasync function createTask(contactId, text) {\n  if (!CFG.mppUserId) return;\n  await amo('POST', '/tasks', [{\n    entity_id: Number(contactId),\n    entity_type: 'contacts',\n    responsible_user_id: CFG.mppUserId,\n    text: String(text).slice(0, 1000),\n    complete_till: Math.floor(Date.now() / 1000) + 86400,\n  }]);\n}\n\nconst today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Moscow' }).format(new Date());\nconst reminderDate = addDays(today, 10);\n\n// Забираем все контакты с кастомными полями (пагинация).\nconst contacts = [];\nlet page = 1;\nfor (;;) {\n  const res = await amo('GET', `/contacts?with=custom_fields&limit=250&page=${page}`);\n  const list = (res && res._embedded && res._embedded.contacts) || [];\n  contacts.push(...list);\n  const pages = res && res._page_count ? Number(res._page_count) : 1;\n  if (!list.length || page >= pages || page > 200) break;\n  page++;\n}\n\nconst summary = { today, reminderDate, scanned: contacts.length, reminders: 0, expired: 0, errors: [] };\n\nfor (const c of contacts) {\n  const end = toYmd(fieldValue(c, CFG.fields.fixEnd));\n  if (!end) continue;\n\n  try {\n    if (end === reminderDate) {\n      const link = fieldValue(c, CFG.fields.agentLink);\n      const agentId = agentIdFromLink(link);\n      if (!agentId) {\n        summary.errors.push(`contact ${c.id}: agent link not found`);\n        continue;\n      }\n      const agent = await amo('GET', `/contacts/${agentId}?with=custom_fields`);\n      const agentPhones = phonesOf(agent);\n      const agentPhone = agentPhones[0] || '';\n      const found = agentPhone ? await botLookup(agentPhone) : null;\n      if (!found || !found.max_user_id) {\n        summary.errors.push(`contact ${c.id}: agent ${agentPhone || agentId} not found in bot`);\n        continue;\n      }\n      const clientPhone = phonesOf(c)[0] || '';\n      const text = `Напоминаем: через 10 дней (${end}) заканчивается фиксация клиента ${c.name || ''}${clientPhone ? ' (' + clientPhone + ')' : ''}.`;\n      const sent = await botNotify(found.max_user_id, text);\n      if (sent) summary.reminders++;\n      else summary.errors.push(`contact ${c.id}: notify failed`);\n    }\n\n    if (end === today) {\n      const agentLink = fieldValue(c, CFG.fields.agentLink);\n      const text = `Фиксация клиента ${c.name || ''}${phonesOf(c)[0] ? ' (' + phonesOf(c)[0] + ')' : ''} истекла ${end}. Проверьте дальнейшую работу с клиентом.`;\n      await addNote(c.id, text);\n      await createTask(c.id, text);\n      summary.expired++;\n    }\n  } catch (e) {\n    summary.errors.push(`contact ${c.id}: ${String(e.message || e)}`);\n  }\n}\n\nreturn [{ json: summary }];\n"
+      },
+      "id": "4ed703b3-440c-4dbe-8cb6-8111b52e5bf0",
+      "name": "amoCRM reminders",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        280,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Schedule: daily 09:00 MSK": {
+      "main": [
+        [
+          {
+            "node": "amoCRM reminders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Europe/Moscow"
+  },
+  "versionId": "7447fbdf-40a5-4b77-8e73-157d26fcdb19",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}
