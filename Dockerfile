@@ -9,6 +9,7 @@ RUN npm install --omit=dev && npm cache clean --force
 
 COPY src ./src
 COPY sql ./sql
+COPY assets ./assets
 
 ENV NODE_ENV=production
 EXPOSE 8080

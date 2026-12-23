@@ -1,3 +1,4 @@
+import fs from 'node:fs/promises';
 import { cfg, logError, logWarn } from './config.js';
 
 const RPS = 25;                 // лимит платформы 30 rps, держим запас
@@ -66,6 +67,38 @@ async function call(path, { method = 'GET', query, body, retries = 3 } = {}) {
 
 function safeJson(text) {
   try { return JSON.parse(text); } catch { return text; }
+}
+
+async function uploadFile({ buffer, filename, type = 'application/octet-stream' }) {
+  const init = await call('/uploads', { method: 'POST', query: { type: 'file' }, retries: 3 });
+  if (!init || !init.url) throw new Error('MAX upload url is missing');
+  const form = new FormData();
+  form.append('data', new Blob([buffer], { type }), filename);
+  const res = await fetch(init.url, {
+    method: 'POST',
+    headers: { Authorization: cfg.maxToken },
+    body: form,
+    signal: AbortSignal.timeout(30_000),
+  });
+  const text = await res.text();
+  const parsed = text ? safeJson(text) : null;
+  if (!res.ok) throw new MaxApiError(res.status, parsed ?? text);
+  const token = (parsed && parsed.token) || init.token;
+  if (!token) throw new Error('MAX upload token is missing');
+  return token;
+}
+
+let regulationsToken = null;
+
+export async function getRegulationsToken() {
+  if (regulationsToken) return regulationsToken;
+  const buffer = await fs.readFile(new URL('../assets/regulations.pdf', import.meta.url));
+  regulationsToken = await uploadFile({
+    buffer,
+    filename: 'Reglament_raboty_s_AN_RH.pdf',
+    type: 'application/pdf',
+  });
+  return regulationsToken;
 }
 
 export const max = {

@@ -3,7 +3,7 @@ import { cfg, logError, logInfo, logWarn } from './config.js';
 import { one, q } from './db.js';
 import * as M from './messages.js';
 import * as K from './keyboards.js';
-import { max, sendLong } from './max.js';
+import { max, sendLong, getRegulationsToken } from './max.js';
 import {
   normalizePhone,
   validateAgency,
@@ -100,7 +100,43 @@ async function sendWelcome(chatId) {
   await sendLong({ chatId, text: M.WELCOME, attachments: K.mainMenu(cfg.managerMaxUrl) });
 }
 
+async function sendRegulations(chatId) {
+  for (let attempt = 1; attempt <= 5; attempt += 1) {
+    try {
+      const token = await getRegulationsToken();
+      await sendLong({
+        chatId,
+        text: 'Регламент работы с АН РХ — актуальная версия во вложении. Документ можно сохранить и передать агенту.',
+        attachments: [
+          { type: 'file', payload: { token } },
+          ...K.backToMenu(),
+        ],
+      });
+      return;
+    } catch (err) {
+      const body = err && err.body;
+      const notReady = (body && (body.code === 'attachment.not.ready' || String(body.message || '').includes('not.processed')))
+        || String(err).includes('attachment.not.ready');
+      if (notReady && attempt < 5) {
+        await new Promise((resolve) => setTimeout(resolve, attempt * 1500));
+        continue;
+      }
+      logError('send regulations failed', { chatId, error: String(err) });
+      await sendLong({
+        chatId,
+        text: 'Не удалось отправить файл регламента. Попробуйте ещё раз чуть позже.',
+        attachments: K.backToMenu(),
+      });
+      return;
+    }
+  }
+}
+
 async function sendContent(chatId, code) {
+  if (code === 'terms') {
+    await sendRegulations(chatId);
+    return;
+  }
   const block = await getContent(code);
   if (!block) {
     await sendLong({ chatId, text: 'Раздел временно недоступен.', attachments: K.backToMenu() });
