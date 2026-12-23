@@ -85,9 +85,8 @@ async function botNotify(maxUserId, text) {
 }
 
 async function addNote(contactId, text) {
-  await amo('POST', '/notes', [{
+  await amo('POST', '/contacts/notes', [{
     entity_id: Number(contactId),
-    entity_type: 'contacts',
     note_type: 'common',
     params: { text: String(text).slice(0, 6000) },
   }]);

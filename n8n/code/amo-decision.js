@@ -132,9 +132,8 @@ for (const item of leads) {
           { field_id: CFG.fields.agentLink, values: [{ value: `${CFG.amoBaseUrl}/contacts/detail/${agentContact.id}` }] },
         ].filter((f) => f.values[0].value !== null && f.values[0].value !== undefined);
         await amo('PATCH', `/contacts/${contact.id}`, { custom_fields_values: cf });
-        await amo('POST', '/notes', [{
+        await amo('POST', '/leads/notes', [{
           entity_id: Number(leadId),
-          entity_type: 'leads',
           note_type: 'common',
           params: { text: `Фиксация подтверждена РОП: клиент ${bot.client_name || ''}, агент ${bot.agent_fio || ''} (${bot.agent_phone || ''}), срок ${bot.starts_on} — ${bot.expires_on}. Заявка ${requestId}.` },
         }]);
@@ -143,9 +142,8 @@ for (const item of leads) {
       }
     } else if (decision === 'rejected') {
       try {
-        await amo('POST', '/notes', [{
+        await amo('POST', '/leads/notes', [{
           entity_id: Number(leadId),
-          entity_type: 'leads',
           note_type: 'common',
           params: { text: `Фиксация отклонена РОП. Заявка ${requestId}.` },
         }]);

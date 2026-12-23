@@ -150,13 +150,21 @@ async function findLeadByRequest(requestId) {
 }
 
 async function openLeads(contactId) {
-  try {
-    const r = await amo('GET', `/contacts/${contactId}?with=leads`);
-    const leads = (r && r._embedded && r._embedded.leads) || [];
-    return leads.filter((l) => ![142, 143].includes(Number(l.status_id)));
-  } catch (e) {
-    return [];
+  // Проверяем только активные сделки в основной воронке продаж и в воронке,
+  // куда пишет бот. Старые/незакрытые сделки в других воронках (Партнеры,
+  // Агентства и т.п.) не должны блокировать новую фиксацию.
+  const pipelines = [...new Set([6105730, CFG.pipelineId].filter(Boolean))];
+  const all = [];
+  for (const p of pipelines) {
+    try {
+      const r = await amo('GET', `/leads?filter[contacts][]=${contactId}&filter[pipeline_id]=${p}&limit=250`);
+      all.push(...((r && r._embedded && r._embedded.leads) || []));
+    } catch (e) {
+      // сетевую/API-ошибку пробрасываем выше, чтобы бот повторил событие
+      throw e;
+    }
   }
+  return all.filter((l) => ![142, 143].includes(Number(l.status_id)));
 }
 
 async function patchFixation(contactId, data, agentLink) {
@@ -202,9 +210,9 @@ async function createDeal(client, event) {
 }
 
 async function addNote(entityType, entityId, text) {
-  await amo('POST', '/notes', [{
+  // amoCRM API v4: POST /api/v4/{entity_type}/notes
+  await amo('POST', `/${entityType}/notes`, [{
     entity_id: Number(entityId),
-    entity_type: entityType,
     note_type: 'common',
     params: { text: String(text).slice(0, 6000) },
   }]);
