@@ -150,21 +150,19 @@ async function findLeadByRequest(requestId) {
 }
 
 async function openLeads(contactId) {
-  // Проверяем только активные сделки в основной воронке продаж и в воронке,
-  // куда пишет бот. Старые/незакрытые сделки в других воронках (Партнеры,
-  // Агентства и т.п.) не должны блокировать новую фиксацию.
+  // filter[contacts] в API amoCRM не работает, поэтому получаем связанные
+  // сделки из карточки контакта и проверяем каждую по status_id/pipeline_id.
+  const c = await amo('GET', `/contacts/${contactId}?with=leads`);
+  const linked = (c && c._embedded && c._embedded.leads) || [];
   const pipelines = [...new Set([6105730, CFG.pipelineId].filter(Boolean))];
-  const all = [];
-  for (const p of pipelines) {
-    try {
-      const r = await amo('GET', `/leads?filter[contacts][]=${contactId}&filter[pipeline_id]=${p}&limit=250`);
-      all.push(...((r && r._embedded && r._embedded.leads) || []));
-    } catch (e) {
-      // сетевую/API-ошибку пробрасываем выше, чтобы бот повторил событие
-      throw e;
-    }
+  const active = [];
+  for (const l of linked) {
+    const lead = await amo('GET', `/leads/${l.id}`);
+    if ([142, 143].includes(Number(lead.status_id))) continue;
+    if (!pipelines.includes(Number(lead.pipeline_id))) continue;
+    active.push(lead);
   }
-  return all.filter((l) => ![142, 143].includes(Number(l.status_id)));
+  return active;
 }
 
 async function patchFixation(contactId, data, agentLink) {
