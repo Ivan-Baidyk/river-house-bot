@@ -153,7 +153,8 @@ async function handleInternal(req, res, path) {
     }
     const request = await one(
       `select r.id, r.status, r.decision_code, r.decision_payload, r.payload,
-              a.max_user_id, a.id as agent_id, a.fio, a.phone_e164, a.agency_name, a.is_private
+              a.max_user_id, a.id as agent_id, a.fio, a.phone_e164, a.agency_name, a.is_private,
+              to_char((r.created_at AT TIME ZONE 'Europe/Moscow')::date, 'YYYY-MM-DD') as submitted_on
          from bot.fixation_requests r
          join bot.agents a on a.id = r.agent_id
         where r.id::text = $1
@@ -176,8 +177,10 @@ async function handleInternal(req, res, path) {
     let startsOn = null;
     let text;
     if (decision === 'approved') {
-      expiresOn = addDays(today, cfg.fixationDays);
-      startsOn = today;
+      // По регламенту срок фиксации считается с даты подачи полной анкеты,
+      // а не с даты одобрения сотрудником.
+      startsOn = request.submitted_on || today;
+      expiresOn = addDays(startsOn, cfg.fixationDays);
       if (!draft.clientPhone) {
         json(res, 400, { error: 'clientPhone missing in request payload' });
         return;

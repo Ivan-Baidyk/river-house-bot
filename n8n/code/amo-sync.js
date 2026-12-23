@@ -150,16 +150,14 @@ async function findLeadByRequest(requestId) {
 }
 
 async function openLeads(contactId) {
-  // filter[contacts] в API amoCRM не работает, поэтому получаем связанные
-  // сделки из карточки контакта и проверяем каждую по status_id/pipeline_id.
+  // "Активная" сделка — любая, кроме 142 (успешно) и 143 (закрыто и не реализовано),
+  // независимо от воронки. У клиента по правилу должна быть только одна активная сделка.
   const c = await amo('GET', `/contacts/${contactId}?with=leads`);
   const linked = (c && c._embedded && c._embedded.leads) || [];
-  const pipelines = [...new Set([6105730, CFG.pipelineId].filter(Boolean))];
   const active = [];
   for (const l of linked) {
     const lead = await amo('GET', `/leads/${l.id}`);
     if ([142, 143].includes(Number(lead.status_id))) continue;
-    if (!pipelines.includes(Number(lead.pipeline_id))) continue;
     active.push(lead);
   }
   return active;
@@ -266,12 +264,16 @@ try {
     const leads = await openLeads(clientContact.id);
 
     if (leads.length > 0) {
-      // У клиента уже есть активная сделка (например, прямой канал) — не создаём дубль.
-      const text = `Попытка фиксации от агента ${agent.fio || ''} (${agentPhone}) по клиенту ${d.client_name || ''} (${d.client_phone || ''}) при наличии активной сделки. Требуется проверка РОП. Заявка ${d.request_id}.`;
-      await addNote('contacts', clientContact.id, text);
-      await createTask('contacts', clientContact.id, CFG.ropUserId || CFG.mppUserId, text);
+      // У клиента уже есть активная сделка (любой этап, кроме 142/143);
+      // вторую не создаём, но фиксацию записываем в существующую карточку.
+      await patchFixation(clientContact.id, d, agentLink);
+      const text = `Фиксация клиента ${d.client_name || ''} (${d.client_phone || ''}) агентом ${agent.fio || ''} (${agentPhone}) записана в существующую карточку. У клиента есть активная сделка, новая сделка не создаётся. Заявка ${d.request_id}.`;
+      for (const lead of leads) await addNote('leads', lead.id, text);
+      await createTask('leads', leads[0].id, CFG.ropUserId || CFG.mppUserId, text);
       result.conflict = 'active_lead_exists';
       result.lead_ids = leads.map((l) => l.id);
+      result.contact_id = clientContact.id;
+      result.agent_contact_id = agentContact.id;
     } else {
       await patchFixation(clientContact.id, d, agentLink);
       const deal = await createDeal(clientContact, event);
@@ -282,6 +284,7 @@ try {
         `Клиент: ${d.client_name || ''}\nТелефон клиента: ${d.client_phone || ''}\n` +
         `Агент: ${agent.fio || ''}\nТелефон агента: ${agent.phone || ''}\n` +
         `Агентство: ${agent.agency || (agent.is_private ? 'Частный агент' : '')}\n` +
+        `Подана: ${d.submitted_at || ''}\n` +
         `Фиксация: ${d.fixation_starts_on || ''} — ${d.fixation_expires_on || ''}\n` +
         `Канал: партнёрский (бот MAX), заявка ${d.request_id}`);
       if (CFG.mppUserId) {

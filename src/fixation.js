@@ -71,6 +71,7 @@ export async function submitFixation({ userId, agent, draft }) {
 
   const today = todayMoscow();
   const expiresOn = addDays(today, cfg.fixationDays);
+  const submittedAt = new Date().toISOString();
 
   await enqueueEvent({
     event_id: `fixation.requested:${rid}`,
@@ -83,7 +84,12 @@ export async function submitFixation({ userId, agent, draft }) {
       agency: agent.is_private ? null : (agent.agency_name || null),
       is_private: Boolean(agent.is_private),
     },
-    data: { request_id: rid, client_name: draft.clientName, client_phone: draft.clientPhone },
+    data: {
+      request_id: rid,
+      client_name: draft.clientName,
+      client_phone: draft.clientPhone,
+      submitted_at: submittedAt,
+    },
   });
 
   let result;
@@ -132,6 +138,7 @@ export async function submitFixation({ userId, agent, draft }) {
       decision: result.code,
       client_name: draft.clientName,
       client_phone: draft.clientPhone,
+      submitted_at: submittedAt,
       fixation_starts_on: result.startsOn || null,
       fixation_expires_on: result.expiresOn || null,
     },
