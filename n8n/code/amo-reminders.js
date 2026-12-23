@@ -1,59 +1,35 @@
-// River House: ежедневные напоминания по фиксациям.
+// River House: ежедневные напоминания по фиксациям (вход — строки из SQL reminders.sql).
 // 1) за 10 дней до окончания фиксации — сообщение агенту через MAX-бот;
-// 2) в день окончания — примечание в карточке и задача менеджеру (МПП/РОП) в amoCRM.
-// Поля контакта: Фиксация (начало) 1087063, Фиксация (конец) 1087057,
-// Закреплен (связь) 1087061 (ссылка на карточку агента).
+// 2) в день окончания — примечание и задача менеджеру (МПП) в amoCRM.
 
-const ENV = (typeof $env !== 'undefined' && $env) ? $env : {};
 const CFG = {
-  amoBaseUrl: (ENV.AMO_BASE_URL || 'https://riverhouse.amocrm.ru').replace(/\/$/, ''),
-  amoToken: ENV.AMO_TOKEN || 'REPLACE_AMO_TOKEN',
-  mppUserId: Number(ENV.AMO_MPP_USER_ID || 0),
-  botBaseUrl: (ENV.BOT_BASE_URL || 'https://max-bot.river-house.ru').replace(/\/$/, ''),
-  botToken: ENV.BOT_INTERNAL_TOKEN || 'REPLACE_BOT_INTERNAL_TOKEN',
-  fields: {
-    fixStart: 1087063,
-    fixEnd: 1087057,
-    agentLink: 1087061,
-  },
+  amoBaseUrl: 'https://riverhouse.amocrm.ru',
+  amoProxyUrl: 'https://n8n.nitservice.ru/webhook/riverhouse-amo-proxy',
+  amoProxyToken: 'REPLACE_PROXY_TOKEN',
+  mppUserId: 8895762, // ответственный МПП (уточнить у заказчика)
+  botBaseUrl: 'https://max-bot.river-house.ru',
+  botToken: 'REPLACE_BOT_INTERNAL_TOKEN',
 };
 
 const http = this.helpers.httpRequest.bind(this.helpers);
 
 function normPhone(raw) {
-  let d = String(raw || '').replace(/[^\d+]/g, '').replace(/(?!^)\+/g, '');
+  let d = String(raw || '').replace(/[^0-9+]/g, '').replace(/(?!^)\+/g, '');
   if (d.startsWith('+')) d = d.slice(1);
   if (d.length === 11 && (d.startsWith('8') || d.startsWith('7'))) return '+7' + d.slice(1);
   if (d.length === 10 && d.startsWith('9')) return '+7' + d;
   return d ? '+' + d : '';
 }
 
-function fieldValue(obj, id) {
-  const f = (obj.custom_fields_values || []).find((x) => Number(x.field_id) === Number(id));
-  return f && f.values && f.values.length ? f.values[0].value : undefined;
-}
-
-function toYmd(v) {
-  if (v === null || v === undefined || v === '') return null;
-  let ms;
-  if (typeof v === 'number') {
-    ms = v * 1000;
-  } else {
-    const s = String(v).trim();
-    if (/^\d+$/.test(s)) ms = Number(s) * (s.length > 10 ? 1 : 1000);
-    else {
-      const t = Date.parse(s);
-      if (!Number.isFinite(t)) return null;
-      ms = t;
-    }
-  }
-  return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Moscow' }).format(new Date(ms));
-}
-
-function addDays(ymd, n) {
-  const d = new Date(ymd + 'T00:00:00Z');
-  d.setUTCDate(d.getUTCDate() + n);
-  return d.toISOString().slice(0, 10);
+function agentIdFromLink(value) {
+  if (!value) return null;
+  const s = String(value);
+  let m = s.match(/\/contacts\/detail\/([0-9]+)/);
+  if (m) return m[1];
+  m = s.match(/\/contacts\/([0-9]+)(?:\/)?$/);
+  if (m) return m[1];
+  if (/^[0-9]+$/.test(s)) return s;
+  return null;
 }
 
 function phonesOf(c) {
@@ -66,27 +42,15 @@ function phonesOf(c) {
   return out;
 }
 
-function agentIdFromLink(value) {
-  if (!value) return null;
-  const s = String(value);
-  let m = s.match(/\/contacts\/detail\/(\d+)/);
-  if (m) return m[1];
-  m = s.match(/\/contacts\/(\d+)(?:\/)?$/);
-  if (m) return m[1];
-  if (/^\d+$/.test(s)) return s;
-  return null;
-}
-
 async function amo(method, path, body) {
-  const opts = {
-    method,
-    url: CFG.amoBaseUrl + '/api/v4' + path,
-    headers: { Authorization: 'Bearer ' + CFG.amoToken, 'Content-Type': 'application/json' },
+  return await http({
+    method: 'POST',
+    url: CFG.amoProxyUrl,
+    headers: { 'Content-Type': 'application/json', 'X-Proxy-Token': CFG.amoProxyToken },
     json: true,
     timeout: 30000,
-  };
-  if (body !== undefined) opts.body = body;
-  return await http(opts);
+    body: { method, path, body },
+  });
 }
 
 async function botLookup(phone) {
@@ -140,60 +104,42 @@ async function createTask(contactId, text) {
   }]);
 }
 
-const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Moscow' }).format(new Date());
-const reminderDate = addDays(today, 10);
-
-// Забираем все контакты с кастомными полями (пагинация).
-const contacts = [];
-let page = 1;
-for (;;) {
-  const res = await amo('GET', `/contacts?with=custom_fields&limit=250&page=${page}`);
-  const list = (res && res._embedded && res._embedded.contacts) || [];
-  contacts.push(...list);
-  const pages = res && res._page_count ? Number(res._page_count) : 1;
-  if (!list.length || page >= pages || page > 200) break;
-  page++;
-}
-
-const summary = { today, reminderDate, scanned: contacts.length, reminders: 0, expired: 0, errors: [] };
-
-for (const c of contacts) {
-  const end = toYmd(fieldValue(c, CFG.fields.fixEnd));
-  if (!end) continue;
+const results = [];
+for (const item of $input.all()) {
+  const j = item.json || {};
+  if (!j.action || !j.contact_id) continue;
+  const res = { contact_id: j.contact_id, action: j.action, fix_end: j.fix_end };
 
   try {
-    if (end === reminderDate) {
-      const link = fieldValue(c, CFG.fields.agentLink);
-      const agentId = agentIdFromLink(link);
+    if (j.action === 'reminder_10d') {
+      const agentId = agentIdFromLink(j.agent_link);
       if (!agentId) {
-        summary.errors.push(`contact ${c.id}: agent link not found`);
+        res.error = 'agent link not found';
+        results.push(res);
         continue;
       }
       const agent = await amo('GET', `/contacts/${agentId}?with=custom_fields`);
-      const agentPhones = phonesOf(agent);
-      const agentPhone = agentPhones[0] || '';
+      const agentPhone = phonesOf(agent)[0] || '';
       const found = agentPhone ? await botLookup(agentPhone) : null;
       if (!found || !found.max_user_id) {
-        summary.errors.push(`contact ${c.id}: agent ${agentPhone || agentId} not found in bot`);
+        res.error = `agent ${agentPhone || agentId} not found in bot`;
+        results.push(res);
         continue;
       }
-      const clientPhone = phonesOf(c)[0] || '';
-      const text = `Напоминаем: через 10 дней (${end}) заканчивается фиксация клиента ${c.name || ''}${clientPhone ? ' (' + clientPhone + ')' : ''}.`;
-      const sent = await botNotify(found.max_user_id, text);
-      if (sent) summary.reminders++;
-      else summary.errors.push(`contact ${c.id}: notify failed`);
+      const text = `Напоминаем: через 10 дней (${j.fix_end}) заканчивается фиксация клиента ${j.name || ''}${j.client_phone ? ' (' + j.client_phone + ')' : ''}.`;
+      res.sent = await botNotify(found.max_user_id, text);
     }
 
-    if (end === today) {
-      const agentLink = fieldValue(c, CFG.fields.agentLink);
-      const text = `Фиксация клиента ${c.name || ''}${phonesOf(c)[0] ? ' (' + phonesOf(c)[0] + ')' : ''} истекла ${end}. Проверьте дальнейшую работу с клиентом.`;
-      await addNote(c.id, text);
-      await createTask(c.id, text);
-      summary.expired++;
+    if (j.action === 'expired') {
+      const text = `Фиксация клиента ${j.name || ''}${j.client_phone ? ' (' + j.client_phone + ')' : ''} истекла ${j.fix_end}. Проверьте дальнейшую работу с клиентом.`;
+      await addNote(j.contact_id, text);
+      await createTask(j.contact_id, text);
+      res.processed = true;
     }
   } catch (e) {
-    summary.errors.push(`contact ${c.id}: ${String(e.message || e)}`);
+    res.error = String(e.message || e);
   }
+  results.push(res);
 }
 
-return [{ json: summary }];
+return [{ json: { processed: results.length, results } }];

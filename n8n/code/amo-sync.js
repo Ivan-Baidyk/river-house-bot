@@ -1,21 +1,22 @@
 // River House: синхронизация решения MAX-бота с amoCRM.
 // Вызывается вебхуком из outbox бота (событие fixation.decided).
-// Настройки можно задать через переменные окружения n8n (AMO_*, BOT_*),
-// иначе заполните значения ниже вручную.
+// ВАЖНО: это Code-нода n8n. Переменные окружения в ней недоступны
+// (N8N_BLOCK_ENV_ACCESS_IN_NODE). Все настройки задаются в CFG ниже.
 
-const ENV = (typeof $env !== 'undefined' && $env) ? $env : {};
 const CFG = {
-  amoBaseUrl: (ENV.AMO_BASE_URL || 'https://riverhouse.amocrm.ru').replace(/\/$/, ''),
-  amoToken: ENV.AMO_TOKEN || 'REPLACE_AMO_TOKEN',
-  pipelineId: Number(ENV.AMO_PIPELINE_ID || 0),
-  stageFixationId: Number(ENV.AMO_STAGE_FIXATION_ID || 0),
-  stageApprovedId: Number(ENV.AMO_STAGE_APPROVED_ID || 0),
-  stageRejectedId: Number(ENV.AMO_STAGE_REJECTED_ID || 0),
-  mppUserId: Number(ENV.AMO_MPP_USER_ID || 0),
-  ropUserId: Number(ENV.AMO_ROP_USER_ID || 0),
-  botBaseUrl: (ENV.BOT_BASE_URL || 'https://max-bot.river-house.ru').replace(/\/$/, ''),
-  botToken: ENV.BOT_INTERNAL_TOKEN || 'REPLACE_BOT_INTERNAL_TOKEN',
-  n8nToken: ENV.BOT_N8N_TOKEN || '',
+  amoBaseUrl: 'https://riverhouse.amocrm.ru',
+  amoProxyUrl: 'https://n8n.nitservice.ru/webhook/riverhouse-amo-proxy',
+  amoProxyToken: 'REPLACE_PROXY_TOKEN',
+  pipelineId: 6105730, // воронка «Продажи»
+  stageFixationId: 91234138, // этап «Фиксация от АН»
+  stageApprovedId: 91234154, // этап «Работа агента с клиентом» (одобрено)
+  stageRejectedId: 91234170, // этап «Фиксация отклонена»
+  mppUserId: 8895762, // ответственный МПП (уточнить у заказчика)
+  ropUserId: 8895762, // РОП (уточнить у заказчика)
+  sourceId: 17403118, // источник «API»
+  botBaseUrl: 'https://max-bot.river-house.ru',
+  botToken: 'REPLACE_BOT_INTERNAL_TOKEN',
+  n8nToken: '',
   fields: {
     agentFlag: 1087039, // Агент (флаг)
     agency: 1087041, // Агентство (текст)
@@ -25,13 +26,13 @@ const CFG = {
   },
   // Поля сделки заполняются, только если они созданы в amoCRM и указаны их ID.
   dealFields: {
-    requestId: Number(ENV.AMO_DEAL_FIELD_REQUEST_ID || 0),
-    agentFio: Number(ENV.AMO_DEAL_FIELD_AGENT_FIO || 0),
-    agentPhone: Number(ENV.AMO_DEAL_FIELD_AGENT_PHONE || 0),
-    agency: Number(ENV.AMO_DEAL_FIELD_AGENCY || 0),
-    legalEntity: Number(ENV.AMO_DEAL_FIELD_LEGAL_ENTITY || 0),
-    fixStart: Number(ENV.AMO_DEAL_FIELD_FIX_START || 0),
-    fixEnd: Number(ENV.AMO_DEAL_FIELD_FIX_END || 0),
+    requestId: 0,
+    agentFio: 0,
+    agentPhone: 0,
+    agency: 0,
+    legalEntity: 0,
+    fixStart: 0,
+    fixEnd: 0,
   },
 };
 
@@ -66,19 +67,20 @@ function phonesOf(c) {
   return out;
 }
 
+// Все вызовы amoCRM идут через n8n-воркфлоу «amoCRM API proxy»
+// (OAuth2-креденшел amoCRM хранится только в n8n, токен в код не попадает).
 async function amo(method, path, body) {
-  const opts = {
-    method,
-    url: CFG.amoBaseUrl + '/api/v4' + path,
+  return await http({
+    method: 'POST',
+    url: CFG.amoProxyUrl,
     headers: {
-      Authorization: 'Bearer ' + CFG.amoToken,
       'Content-Type': 'application/json',
+      'X-Proxy-Token': CFG.amoProxyToken,
     },
     json: true,
     timeout: 30000,
-  };
-  if (body !== undefined) opts.body = body;
-  return await http(opts);
+    body: { method, path, body },
+  });
 }
 
 async function searchContacts(query) {
@@ -136,6 +138,17 @@ async function ensureClient(clientName, phone) {
   return created;
 }
 
+async function findLeadByRequest(requestId) {
+  if (!requestId) return null;
+  try {
+    const res = await amo('GET', `/leads?query=${encodeURIComponent('req:' + requestId)}&limit=20`);
+    const leads = (res && res._embedded && res._embedded.leads) || [];
+    return leads.find((l) => String(l.name || '').includes('req:' + requestId)) || null;
+  } catch (e) {
+    return null;
+  }
+}
+
 async function openLeads(contactId) {
   try {
     const r = await amo('GET', `/contacts/${contactId}?with=leads`);
@@ -179,6 +192,7 @@ async function createDeal(client, event) {
     _embedded: { contacts: [{ id: Number(client.id) }] },
   };
   if (CFG.mppUserId) body.responsible_user_id = CFG.mppUserId;
+  if (CFG.sourceId) body.source_id = CFG.sourceId;
   if (cf.length) body.custom_fields_values = cf;
 
   const res = await amo('POST', '/leads', [body]);
@@ -233,6 +247,16 @@ try {
     const agentContact = await ensureAgent(agent);
     const clientContact = await ensureClient(d.client_name, clientPhone);
     const agentLink = contactLink(agentContact);
+    const existingDeal = await findLeadByRequest(d.request_id);
+    if (existingDeal) {
+      // Повторная доставка события после сбоя: сделку уже создали ранее.
+      await patchFixation(clientContact.id, d, agentLink);
+      result.lead_id = existingDeal.id;
+      result.contact_id = clientContact.id;
+      result.agent_contact_id = agentContact.id;
+      result.duplicate = true;
+      return [{ json: result }];
+    }
     const leads = await openLeads(clientContact.id);
 
     if (leads.length > 0) {
@@ -259,23 +283,53 @@ try {
           `Проверить фиксацию клиента ${d.client_name || ''} (агент ${agent.fio || ''}, ${agent.phone || ''}).`);
       }
     }
+  } else if (d.decision === 'MANUAL_REVIEW') {
+    // Спорная ситуация: создаём сделку на этапе «Фиксация от АН» для решения РОП.
+    // После перевода сделки в «Работа агента с клиентом» (одобрено) или
+    // «Фиксация отклонена» воркфлоу 02 передаст решение боту.
+    const agentContact = await ensureAgent(agent);
+    const clientContact = await ensureClient(d.client_name, clientPhone);
+    const existingDeal = await findLeadByRequest(d.request_id);
+    if (existingDeal) {
+      result.lead_id = existingDeal.id;
+      result.contact_id = clientContact.id;
+      result.agent_contact_id = agentContact.id;
+      result.duplicate = true;
+      return [{ json: result }];
+    }
+    const leads = await openLeads(clientContact.id);
+    const text = `Спорная ситуация: попытка фиксации клиента ${d.client_name || ''} (${d.client_phone || ''}) агентом ${agent.fio || ''} (${agentPhone}), заявка ${d.request_id}. Нужно решение РОП: «Работа агента с клиентом» — одобрить, «Фиксация отклонена» — отклонить.`;
+    if (leads.length > 0) {
+      await addNote('leads', leads[0].id, text);
+      await createTask('leads', leads[0].id, CFG.ropUserId || CFG.mppUserId, text);
+      result.lead_id = leads[0].id;
+      result.existing_lead = true;
+    } else {
+      const ev = { ...event, data: { ...d, fixation_starts_on: null, fixation_expires_on: null } };
+      const deal = await createDeal(clientContact, ev);
+      result.lead_id = deal.id;
+      await addNote('leads', deal.id, text);
+      await createTask('leads', deal.id, CFG.ropUserId || CFG.mppUserId, text);
+    }
+    result.contact_id = clientContact.id;
+    result.agent_contact_id = agentContact.id;
   } else {
-    // SAME_AGENT / OTHER_AGENT / OP_LOCKED / MANUAL_REVIEW / CRM_ERROR:
+    // SAME_AGENT / OTHER_AGENT / OP_LOCKED / CRM_ERROR:
     // сделку не создаём, фиксацию не меняем, пишем историю в карточку клиента.
     const list = await searchContacts(clientPhone);
     const clientContact = pickByPhone(list, clientPhone);
     if (clientContact) {
       const text = `Попытка фиксации клиента агентом ${agent.fio || ''} (${agentPhone}), заявка ${d.request_id}. Решение: ${d.decision}.`;
       await addNote('contacts', clientContact.id, text);
-      if (['MANUAL_REVIEW', 'OTHER_AGENT', 'OP_LOCKED'].includes(d.decision)) {
+      if (['OTHER_AGENT', 'OP_LOCKED'].includes(d.decision)) {
         await createTask('contacts', clientContact.id, CFG.ropUserId || CFG.mppUserId, text);
       }
       result.contact_id = clientContact.id;
     }
   }
 } catch (err) {
-  result.ok = false;
-  result.error = String(err && err.message ? err.message : err);
+  // Пробрасываем ошибку: n8n вернёт 5xx, и бот повторит доставку из outbox.
+  throw new Error(String(err && err.message ? err.message : err));
 }
 
 return [{ json: result }];

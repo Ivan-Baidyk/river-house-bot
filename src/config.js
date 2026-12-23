@@ -13,6 +13,12 @@ export const cfg = {
 
   n8nUrl: process.env.N8N_WEBHOOK_URL || '',
   n8nToken: process.env.N8N_TOKEN || '',
+  n8nTimeoutMs: Number(process.env.N8N_TIMEOUT_MS || 30000),
+
+  // Синхронная проверка клиента в amoCRM через n8n (данные из amocrm_data).
+  amoCheckUrl: process.env.AMO_CHECK_URL || '',
+  amoCheckToken: process.env.AMO_CHECK_TOKEN || '',
+  amoCheckTimeoutMs: Number(process.env.AMO_CHECK_TIMEOUT_MS || 20000),
 
   managerMaxUrl: process.env.MANAGER_MAX_URL || 'https://max.ru',
   managerPhone: process.env.MANAGER_PHONE || '',

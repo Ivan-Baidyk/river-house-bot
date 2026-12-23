@@ -148,10 +148,31 @@ function statusFor(code) {
   return 'manual_review';
 }
 
+async function fetchAmoSnapshot({ clientPhone, agentPhone }) {
+  if (!cfg.amoCheckUrl) return null;
+  const headers = { 'Content-Type': 'application/json' };
+  if (cfg.amoCheckToken) headers['X-Internal-Token'] = cfg.amoCheckToken;
+  const res = await fetch(cfg.amoCheckUrl, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ phone: clientPhone, agent_phone: agentPhone }),
+    signal: AbortSignal.timeout(cfg.amoCheckTimeoutMs),
+  });
+  if (!res.ok) throw new Error(`amo check failed: HTTP ${res.status}`);
+  const data = await res.json();
+  if (!data || data.ok === false) throw new Error('amo check returned error');
+  return data;
+}
+
+function phoneKey(p) {
+  return String(p || '').replace(/\D/g, '').slice(-10);
+}
+
 async function decideAndPersist({ agent, draft, rid, today, expiresOn }) {
-  if (cfg.crmMode === 'amo') {
-    throw new Error('amoCRM mode is not configured yet: заполните AMO_* и адаптер amo.js');
-  }
+  const snapshot = await fetchAmoSnapshot({
+    clientPhone: draft.clientPhone,
+    agentPhone: agent.phone_e164,
+  });
 
   return tx(async (client) => {
     // сериализуем заявки по одному и тому же клиенту
@@ -171,21 +192,35 @@ async function decideAndPersist({ agent, draft, rid, today, expiresOn }) {
     ]);
 
     const active = await client.query(
-      `select agent_id as "agentId", expires_on::text as "expiresOn"
-         from bot.fixations
-        where client_id = $1 and status = 'active' and expires_on >= $2`,
+      `select f.agent_id as "agentId", a.phone_e164 as "agentPhone", f.expires_on::text as "expiresOn"
+         from bot.fixations f
+         join bot.agents a on a.id = f.agent_id
+        where f.client_id = $1 and f.status = 'active' and f.expires_on >= $2`,
       [dbClient.id, today],
     );
+
+    // Фиксации из amoCRM (через n8n/amocrm_data) + локальные, ещё не успевшие синхронизироваться.
+    const activeFixations = [...active.rows];
+    if (snapshot && Array.isArray(snapshot.activeFixations)) {
+      for (const f of snapshot.activeFixations) {
+        if (!f || !f.expiresOn) continue;
+        const dup = activeFixations.some(
+          (x) => phoneKey(x.agentPhone) === phoneKey(f.agentPhone) && x.expiresOn === f.expiresOn,
+        );
+        if (!dup) activeFixations.push(f);
+      }
+    }
 
     const decision = decide({
       today,
       agentId: agent.id,
-      contactExists: true,
-      ownerInSalesGroup: false,
-      lastTouchOn: null,
-      hasNextTask: false,
-      requiresReview: false,
-      activeFixations: active.rows,
+      agentPhone: agent.phone_e164,
+      contactExists: snapshot ? Boolean(snapshot.contactExists) : true,
+      ownerInSalesGroup: snapshot ? Boolean(snapshot.ownerInSalesGroup) : false,
+      lastTouchOn: snapshot ? snapshot.lastTouchOn || null : null,
+      hasNextTask: snapshot ? Boolean(snapshot.hasNextTask) : false,
+      requiresReview: snapshot ? Boolean(snapshot.requiresReview) : false,
+      activeFixations,
       crmFailed: false,
       newExpiresOn: expiresOn,
       opTouchDays: cfg.opTouchDays,

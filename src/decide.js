@@ -13,6 +13,17 @@
  * @param {boolean} ctx.crmFailed
  * @returns {{code:string, expiresOn?:string, reason?:string}}
  */
+function phoneKey(p) {
+  return String(p || '').replace(/\D/g, '').slice(-10);
+}
+
+function sameAgent(fixation, ctx) {
+  if (fixation.agentPhone && ctx.agentPhone) {
+    return phoneKey(fixation.agentPhone) === phoneKey(ctx.agentPhone);
+  }
+  return Number(fixation.agentId) === Number(ctx.agentId);
+}
+
 export function decide(ctx) {
   if (ctx.crmFailed) return { code: 'CRM_ERROR' };
 
@@ -25,11 +36,11 @@ export function decide(ctx) {
   }
 
   // 3. чужая активная фиксация
-  const foreign = active.find((f) => Number(f.agentId) !== Number(ctx.agentId));
+  const foreign = active.find((f) => !sameAgent(f, ctx));
   if (foreign) return { code: 'OTHER_AGENT' };
 
   // 4. своя активная фиксация — не продлеваем
-  const own = active.find((f) => Number(f.agentId) === Number(ctx.agentId));
+  const own = active.find((f) => sameAgent(f, ctx));
   if (own) return { code: 'SAME_AGENT', expiresOn: own.expiresOn };
 
   // 7. спорное — до правил создания

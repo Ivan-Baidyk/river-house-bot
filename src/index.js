@@ -153,7 +153,7 @@ async function handleInternal(req, res, path) {
     }
     const request = await one(
       `select r.id, r.status, r.decision_code, r.decision_payload, r.payload,
-              a.max_user_id, a.id as agent_id
+              a.max_user_id, a.id as agent_id, a.fio, a.phone_e164, a.agency_name, a.is_private
          from bot.fixation_requests r
          join bot.agents a on a.id = r.agent_id
         where r.id::text = $1
@@ -170,11 +170,14 @@ async function handleInternal(req, res, path) {
     }
 
     const comment = String(body.comment || '').trim();
+    const draft = request.payload || {};
+    const today = todayMoscow();
+    let expiresOn = null;
+    let startsOn = null;
     let text;
     if (decision === 'approved') {
-      const today = todayMoscow();
-      const expiresOn = addDays(today, cfg.fixationDays);
-      const draft = request.payload || {};
+      expiresOn = addDays(today, cfg.fixationDays);
+      startsOn = today;
       if (!draft.clientPhone) {
         json(res, 400, { error: 'clientPhone missing in request payload' });
         return;
@@ -210,7 +213,19 @@ async function handleInternal(req, res, path) {
     } catch (err) {
       logError('amo decision notify failed', { error: String(err), rid });
     }
-    json(res, 200, { ok: true, status: decision });
+    json(res, 200, {
+      ok: true,
+      status: decision,
+      request_id: rid,
+      starts_on: startsOn,
+      expires_on: expiresOn,
+      client_name: draft.clientName || null,
+      client_phone: draft.clientPhone || null,
+      agent_fio: request.fio,
+      agent_phone: request.phone_e164,
+      agency: request.is_private ? null : (request.agency_name || null),
+      is_private: Boolean(request.is_private),
+    });
     return;
   }
 
@@ -315,7 +330,7 @@ async function drainOutbox() {
         method: 'POST',
         headers,
         body: JSON.stringify(row.payload),
-        signal: AbortSignal.timeout(10_000),
+        signal: AbortSignal.timeout(cfg.n8nTimeoutMs),
       });
       if (!res.ok) throw new Error(`n8n responded ${res.status}`);
       await q(
