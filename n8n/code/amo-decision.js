@@ -6,8 +6,8 @@ const CFG = {
   amoBaseUrl: 'https://riverhouse.amocrm.ru',
   amoProxyUrl: 'https://n8n.nitservice.ru/webhook/riverhouse-amo-proxy',
   amoProxyToken: 'REPLACE_PROXY_TOKEN',
-  stageApprovedId: 91234154, // «Работа агента с клиентом»
-  stageRejectedId: 91234170, // «Фиксация отклонена»
+  stageApprovedId: 91245530, // «Работа агента с клиентом» (тестовая воронка)
+  stageRejectedId: 91245562, // «Фиксация отклонена» (тестовая воронка)
   botBaseUrl: 'https://max-bot.river-house.ru',
   botToken: 'REPLACE_BOT_INTERNAL_TOKEN',
   fields: { fixStart: 1087063, fixEnd: 1087057, agentLink: 1087061 },

@@ -7,10 +7,10 @@ const CFG = {
   amoBaseUrl: 'https://riverhouse.amocrm.ru',
   amoProxyUrl: 'https://n8n.nitservice.ru/webhook/riverhouse-amo-proxy',
   amoProxyToken: 'REPLACE_PROXY_TOKEN',
-  pipelineId: 6105730, // воронка «Продажи»
-  stageFixationId: 91234138, // этап «Фиксация от АН»
-  stageApprovedId: 91234154, // этап «Работа агента с клиентом» (одобрено)
-  stageRejectedId: 91234170, // этап «Фиксация отклонена»
+  pipelineId: 11664682, // тестовая воронка «Партнеры Тест»
+  stageFixationId: 91245522, // этап «Фиксация от АН»
+  stageApprovedId: 91245530, // этап «Работа агента с клиентом» (одобрено)
+  stageRejectedId: 91245562, // этап «Фиксация отклонена»
   mppUserId: 8895762, // ответственный МПП (уточнить у заказчика)
   ropUserId: 8895762, // РОП (уточнить у заказчика)
   sourceId: 17403118, // источник «API»
