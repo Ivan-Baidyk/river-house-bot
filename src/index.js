@@ -392,6 +392,13 @@ async function main() {
         res.end('MAX River House bot is running. See /healthz\n');
         return;
       }
+      // Технический доступ n8n к /internal/* через уже проксируемый nginx путь
+      // /webhook/max: n8n передаёт X-Internal-Path и X-Internal-Token.
+      const internalAlias = req.headers['x-internal-path'];
+      if (path === '/webhook/max' && internalAlias && String(internalAlias).startsWith('/internal/')) {
+        await handleInternal(req, res, String(internalAlias));
+        return;
+      }
       if (path === '/webhook/max' && req.method === 'POST') {
         await handleMaxWebhook(req, res);
         return;

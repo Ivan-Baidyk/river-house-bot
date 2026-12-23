@@ -57,8 +57,11 @@ async function botLookup(phone) {
   try {
     return await http({
       method: 'GET',
-      url: CFG.botBaseUrl + '/internal/agent-lookup?phone=' + encodeURIComponent(phone),
-      headers: { 'X-Internal-Token': CFG.botToken },
+      url: CFG.botBaseUrl + '/webhook/max?phone=' + encodeURIComponent(phone),
+      headers: {
+        'X-Internal-Token': CFG.botToken,
+        'X-Internal-Path': '/internal/agent-lookup',
+      },
       json: true,
       timeout: 20000,
     });
@@ -72,8 +75,12 @@ async function botNotify(maxUserId, text) {
   try {
     await http({
       method: 'POST',
-      url: CFG.botBaseUrl + '/internal/notify',
-      headers: { 'Content-Type': 'application/json', 'X-Internal-Token': CFG.botToken },
+      url: CFG.botBaseUrl + '/webhook/max',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Internal-Token': CFG.botToken,
+        'X-Internal-Path': '/internal/notify',
+      },
       json: true,
       timeout: 20000,
       body: { max_user_id: maxUserId, text },

@@ -110,8 +110,12 @@ for (const item of leads) {
   try {
     const bot = await http({
       method: 'POST',
-      url: CFG.botBaseUrl + '/internal/amo/decision',
-      headers: { 'Content-Type': 'application/json', 'X-Internal-Token': CFG.botToken },
+      url: CFG.botBaseUrl + '/webhook/max',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Internal-Token': CFG.botToken,
+        'X-Internal-Path': '/internal/amo/decision',
+      },
       json: true,
       timeout: 30000,
       body: { request_id: requestId, decision, comment: `Решение по сделке amoCRM #${leadId}` },
