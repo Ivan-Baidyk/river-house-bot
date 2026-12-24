@@ -101,12 +101,14 @@ async function sendWelcome(chatId) {
 }
 
 async function sendRegulations(chatId) {
+  const block = await getContent('terms');
+  const text = block ? `${block.title}\n\n${block.body_md}` : 'Условия сотрудничества';
   for (let attempt = 1; attempt <= 5; attempt += 1) {
     try {
       const token = await getRegulationsToken();
       await sendLong({
         chatId,
-        text: 'Регламент работы с АН РХ — актуальная версия во вложении. Документ можно сохранить и передать агенту.',
+        text,
         attachments: [
           { type: 'file', payload: { token } },
           ...K.backToMenu(),
@@ -124,7 +126,7 @@ async function sendRegulations(chatId) {
       logError('send regulations failed', { chatId, error: String(err) });
       await sendLong({
         chatId,
-        text: 'Не удалось отправить файл регламента. Попробуйте ещё раз чуть позже.',
+        text: `${text}\n\nНе удалось приложить PDF-файл, попробуйте ещё раз чуть позже.`,
         attachments: K.backToMenu(),
       });
       return;

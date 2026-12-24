@@ -92,10 +92,10 @@ let regulationsToken = null;
 
 export async function getRegulationsToken() {
   if (regulationsToken) return regulationsToken;
-  const buffer = await fs.readFile(new URL('../assets/regulations.pdf', import.meta.url));
+  const buffer = await fs.readFile(new URL('../assets/Регламент. Агентское направление.pdf', import.meta.url));
   regulationsToken = await uploadFile({
     buffer,
-    filename: 'Reglament_raboty_s_AN_RH.pdf',
+    filename: 'Регламент. Агентское направление.pdf',
     type: 'application/pdf',
   });
   return regulationsToken;
